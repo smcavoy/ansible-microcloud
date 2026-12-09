@@ -5,3 +5,4 @@ __pycache__/
 demo/control.pub
 demo/*.gif
 demo/*.mp4
+changelogs/.plugin-cache.yaml

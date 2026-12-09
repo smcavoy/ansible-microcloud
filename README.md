@@ -53,24 +53,13 @@ On the machine that runs Ansible:
 
 ## Install
 
-The collection `smcavoy.lxd` comes from Ansible Galaxy. This collection is not on Ansible Galaxy: you install it
-from this repository.
-
 ```sh
-ansible-galaxy collection install smcavoy.lxd
+ansible-galaxy collection install smcavoy.microcloud
 ```
 
-From a clone of this repository, build the tarball and install that file. Run the commands in the top directory of
-the clone:
+The command gets the collection from Ansible Galaxy, and the collection `smcavoy.lxd` with it.
 
-```sh
-ansible-galaxy collection build
-ansible-galaxy collection install smcavoy-microcloud-0.1.0.tar.gz
-```
-
-The build prints the path of the tarball. Its name has the version from `galaxy.yml`.
-
-Or let `ansible-galaxy` get the repository with git:
+To install the development version from this repository instead:
 
 ```sh
 ansible-galaxy collection install git+https://github.com/smcavoy/ansible-microcloud

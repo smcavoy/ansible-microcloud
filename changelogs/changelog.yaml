@@ -1,3 +1,31 @@
----
 ancestor: null
-releases: {}
+releases:
+  0.1.0:
+    changes:
+      release_summary: 'The first release. The role ``microcloud`` installs MicroCloud
+        on a group of hosts, forms the cluster and adds hosts. Six modules read and
+        change the parts of a MicroCloud: ``microcloud_info`` and ``microcloud_preseed``
+        for MicroCloud, ``microceph_info``, ``microceph_disk`` and ``microceph_service``
+        for MicroCeph, and ``microovn_info`` for MicroOVN.'
+    fragments:
+    - 0.1.0.yml
+    modules:
+    - description: Add a disk of the host to MicroCeph as an OSD, or remove it.
+      name: microceph_disk
+      namespace: ''
+    - description: Read the state of MicroCeph on a host.
+      name: microceph_info
+      namespace: ''
+    - description: Enable or disable a MicroCeph service on a host.
+      name: microceph_service
+      namespace: ''
+    - description: Read the state of MicroCloud on a host.
+      name: microcloud_info
+      namespace: ''
+    - description: Form a MicroCloud or add hosts to it.
+      name: microcloud_preseed
+      namespace: ''
+    - description: Read the state of MicroOVN on a host.
+      name: microovn_info
+      namespace: ''
+    release_date: '2026-12-09'

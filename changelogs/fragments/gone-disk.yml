@@ -1,7 +1,0 @@
----
-bugfixes:
-  - microceph_disk - with ``state=absent``, a path that is not on the host and that no OSD has is now a failure when an OSD of the
-    host has a stored path that is not on the host. The message lists these OSDs with their paths. Before, the task reported no
-    change, also when it named the kernel name of a dead disk, and MicroCeph kept the OSD. Without such an OSD the task still
-    reports no change. So a second run of a removal passes only when no other OSD of the host has a stored path that is not on
-    the host; the module text has the details.
