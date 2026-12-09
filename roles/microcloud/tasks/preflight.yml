@@ -1,0 +1,55 @@
+---
+- name: Gather the facts that the role needs
+  ansible.builtin.setup:
+    gather_subset: [min, network, devices]
+
+- name: Set the uplink of this host
+  ansible.builtin.set_fact:
+    microcloud__uplink: "{{ microcloud_uplink_bridge or microcloud_uplink_interface }}"
+    microcloud__name: "{{ microcloud_name }}"
+    microcloud__address: "{{ microcloud_address }}"
+    microcloud__ceph_disks: "{{ microcloud_ceph_disks }}"
+    microcloud__local_disk: "{{ microcloud_local_disk }}"
+    microcloud__underlay_ip: "{{ microcloud_ovn_underlay_ip | default('') }}"
+    microcloud__members: "{{ groups[microcloud_group] | intersect(ansible_play_hosts_all) }}"
+
+- name: Check the settings
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] is version('22.04', '>=')
+      - not (microcloud_uplink_bridge and microcloud_uplink_interface)
+      - microcloud_address in ansible_facts['all_ipv4_addresses']
+      - microcloud_name == ansible_facts['hostname']
+      - microcloud__members | map('extract', hostvars, 'microcloud__name') | unique | length == microcloud__members | length
+      - not microcloud__uplink or (microcloud_ovn.ipv4_gateway is defined and microcloud_ovn.ipv4_range is defined) or microcloud_ovn.ipv6_gateway is defined
+    fail_msg: >-
+      A setting does not fit this host. Needed: Ubuntu 22.04 or newer; only one of microcloud_uplink_bridge and
+      microcloud_uplink_interface; microcloud_address ({{ microcloud_address }}) is an address of the host;
+      microcloud_name ({{ microcloud_name }}) is the host name; names are unique; microcloud_ovn has a gateway and a range.
+
+- name: Check the second NIC
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - microcloud_uplink_interface in ansible_facts['interfaces']
+      - microcloud_uplink_interface != microcloud_admin_interface
+      - ansible_facts[microcloud_uplink_interface | replace('-', '_')]['ipv4'] is not defined
+    fail_msg: "The uplink interface {{ microcloud_uplink_interface }} must exist, must not be the admin NIC, and must have no IPv4 address."
+  when: microcloud_uplink_interface | length > 0
+
+- name: Check the disks
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    follow: true
+  register: microcloud__disk_stat
+  failed_when: not microcloud__disk_stat.stat.exists or not microcloud__disk_stat.stat.isblk
+  loop: "{{ microcloud_ceph_disks + ([microcloud_local_disk] if microcloud_local_disk else []) }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Check that the host reaches the other hosts on the admin network
+  ansible.builtin.command: ping -c 1 -W 3 {{ hostvars[item]['microcloud__address'] }}
+  changed_when: false
+  loop: "{{ microcloud__members | difference([inventory_hostname]) }}"

@@ -1,0 +1,31 @@
+initiator_address: "{{ hostvars[microcloud__initiator]['microcloud__address'] }}"
+lookup_timeout: {{ microcloud_join_timeout }}
+session_timeout: {{ microcloud_form_timeout }}
+systems:
+{% for host in microcloud__new %}
+{% set hv = hostvars[host] %}
+{% set uplink = hv['microcloud__uplink'] %}
+  - name: "{{ hv['microcloud__name'] }}"
+    address: "{{ hv['microcloud__address'] }}"
+{% if uplink %}
+    ovn_uplink_interface: "{{ uplink }}"
+{% endif %}
+{% if hv['microcloud__underlay_ip'] %}
+    ovn_underlay_ip: "{{ hv['microcloud__underlay_ip'] }}"
+{% endif %}
+{% if hv['microcloud__ceph_disks'] or hv['microcloud__local_disk'] %}
+    storage:
+{% if hv['microcloud__local_disk'] %}
+      local: {{ hv['microcloud__local_disk'] | to_json }}
+{% endif %}
+{% if hv['microcloud__ceph_disks'] %}
+      ceph: {{ hv['microcloud__ceph_disks'] | to_json }}
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if microcloud_ovn and microcloud__existing | length == 0 %}
+ovn: {{ microcloud_ovn | to_json }}
+{% endif %}
+{% if microcloud_ceph and microcloud__existing | length == 0 %}
+ceph: {{ microcloud_ceph | to_json }}
+{% endif %}

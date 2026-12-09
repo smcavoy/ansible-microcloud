@@ -1,0 +1,175 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Check a MicroCloud that the role made: every member is online in every service, and a new container on the
+# default network gets an address and reaches the uplink gateway and the internet. With more than one host, one
+# container on each host reaches the containers on all other hosts through the OVN tunnels.
+#   ansible-playbook check.yml [-e expect_members=4] [--skip-tags container]
+# The first container runs on the last host of the group, so after a host was added it runs on the new host.
+# The inventory names must be the host names, as in the test bed.
+---
+- name: Check the members of the MicroCloud
+  hosts: microcloud
+  become: true
+  gather_facts: false
+  vars:
+    expect_members: "{{ ansible_play_hosts_all | length }}"
+  tasks:
+    - name: Read MicroCloud
+      smcavoy.microcloud.microcloud_info:
+      register: check_mc
+      until: check_mc.initialized and check_mc.healthy
+      retries: 6
+      delay: 10
+
+    - name: Check that MicroCloud is healthy and has the expected members
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - check_mc.healthy
+          - check_mc.problems | length == 0
+          - check_mc.members | length == expect_members | int
+          - check_mc.members | map(attribute='name') | sort == ansible_play_hosts_all | sort
+        fail_msg: >-
+          Expected {{ expect_members }} healthy members. Members: {{ check_mc.members | default([]) }}.
+          Problems: {{ check_mc.problems | default([]) }}.
+
+- name: Check that a container reaches the outside
+  hosts: microcloud[-1]
+  become: true
+  gather_facts: false
+  tags: [container]
+  vars:
+    check_instance: mc-check
+    check_image: "24.04"
+    check_registry: ubuntu
+    check_gateway: "{{ microcloud_ovn.ipv4_gateway | split('/') | first }}"
+  tasks:
+    - name: Run the container check and delete the container
+      block:
+        - name: Start a container from the default profile on this host
+          smcavoy.lxd.lxd_instance:
+            name: "{{ check_instance }}"
+            type: container
+            source:
+              image: "{{ check_image }}"
+              image_registry: "{{ check_registry }}"
+            target: "{{ inventory_hostname if groups['microcloud'] | length > 1 else omit }}"
+            wait_for:
+              - type: ipv4
+            wait_timeout: 300
+            timeout: 900
+          register: check_ct
+
+        - name: Check that the container is on the OVN network and the Ceph pool, and has an address
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - check_ct.instance.expanded_devices.eth0.network == 'default'
+              - check_ct.instance.expanded_devices.root.pool == 'remote'
+              - check_ct.addresses.eth0 | length > 0
+            fail_msg: "Devices: {{ check_ct.instance.expanded_devices }}. Addresses: {{ check_ct.addresses }}."
+
+        - name: Ping the uplink gateway and the internet from the container
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ check_instance }}"
+            command: [ping, -c, "3", -W, "2", "{{ item }}"]
+          register: check_ping
+          changed_when: false
+          retries: 5
+          delay: 5
+          until: check_ping is not failed
+          loop:
+            - "{{ check_gateway }}"
+            - 1.1.1.1
+      always:
+        - name: Delete the container
+          smcavoy.lxd.lxd_instance:
+            name: "{{ check_instance }}"
+            state: absent
+            force: true
+
+- name: Check that containers on different hosts reach each other
+  hosts: microcloud[0]
+  become: true
+  gather_facts: false
+  tags: [container, cross_host]
+  vars:
+    check_hosts: "{{ groups['microcloud'] }}"
+    check_prefix: mc-x-
+    check_image: "24.04"
+    check_registry: ubuntu
+    # The largest ping that fits the MTU of the OVN network (1442): 1442 - 20 (IPv4) - 8 (ICMP).
+    check_big_ping: 1414
+  tasks:
+    - name: Run the check between hosts and delete the containers
+      when: check_hosts | length > 1
+      block:
+        - name: Start one container on each host
+          smcavoy.lxd.lxd_instance:
+            name: "{{ check_prefix }}{{ item }}"
+            type: container
+            source:
+              image: "{{ check_image }}"
+              image_registry: "{{ check_registry }}"
+            target: "{{ item }}"
+            wait_for:
+              - type: ipv4
+            wait_timeout: 300
+            timeout: 900
+          loop: "{{ check_hosts }}"
+          register: check_cts
+
+        - name: Collect the host and the IPv4 address of each container
+          ansible.builtin.set_fact:
+            check_peers: >-
+              {{ check_peers | default([]) + [{'name': item.instance.name, 'host': item.instance.location,
+                                               'address': item.addresses.eth0 | select('match', '^[0-9.]+$') | first}] }}
+          loop: "{{ check_cts.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Check that each container runs on its own host, on the OVN network
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - check_peers | map(attribute='host') | list == check_hosts
+              - check_peers | map(attribute='address') | unique | length == check_hosts | length
+              - check_cts.results | map(attribute='instance.expanded_devices.eth0.network') | unique == ['default']
+            fail_msg: "Containers: {{ check_peers }}."
+
+        - name: Ping each container from the containers on the other hosts
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ item.0.name }}"
+            command: [ping, -c, "3", -W, "2", "{{ item.1.address }}"]
+          register: check_ping
+          changed_when: false
+          retries: 5
+          delay: 5
+          until: check_ping is not failed
+          when: item.0.name != item.1.name
+          loop: "{{ check_peers | product(check_peers) }}"
+          loop_control:
+            label: "{{ item.0.host }} -> {{ item.1.host }} ({{ item.1.address }})"
+
+        - name: Send a full-size packet that must not be split, from each container to the others
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ item.0.name }}"
+            command: [ping, -c, "2", -W, "2", -M, do, -s, "{{ check_big_ping }}", "{{ item.1.address }}"]
+          register: check_ping_big
+          changed_when: false
+          retries: 3
+          delay: 5
+          until: check_ping_big is not failed
+          when: item.0.name != item.1.name
+          loop: "{{ check_peers | product(check_peers) }}"
+          loop_control:
+            label: "{{ item.0.host }} -> {{ item.1.host }} ({{ item.1.address }}, {{ check_big_ping }} bytes)"
+      always:
+        - name: Delete the containers
+          smcavoy.lxd.lxd_instance:
+            name: "{{ check_prefix }}{{ item }}"
+            state: absent
+            force: true
+          loop: "{{ check_hosts }}"

@@ -1,0 +1,12 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Pinned tools of the lint checks in ci/run-fast.sh. A new release of a tool cannot break main without a change here.
+# ansible-core for sanity and unit tests is not here: ci/run-fast.sh installs each version of CI_CORES in its own venv.
+yamllint==1.38.0
+ansible-lint==26.11.1
+shellcheck-py==0.11.0.1
+ruff==0.17.4
+reuse[charset-normalizer]==6.3.0
+antsibull-changelog==0.36.0

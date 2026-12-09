@@ -1,0 +1,17 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+exclude_paths:
+  - .github/
+  - changelogs/
+  - tests/output/
+  - tests/unit/
+
+# Shown, but not counted as a failure.
+warn_list:
+  # galaxy.yml gets its "repository" key when the repository exists.
+  - galaxy[no-repository]
+  # The role applies the netplan file at once, because the next tasks need the new network. A handler runs too late.
+  - no-handler

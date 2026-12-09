@@ -1,0 +1,17 @@
+---
+bugfixes:
+  - microcloud_info - ``healthy`` and ``problems`` now use the view of every member. Before, the module read only the view of
+    the first member, and reported a healthy MicroCloud when the daemon of a service did not run on that member.
+  - microcloud_preseed - the initiator now fails when a host of the preseed is not a member after ``microcloud preseed`` ended
+    without an error.
+  - microcloud_preseed - when the time limit of ``timeout`` stops the command, the message says so, and a joining host does not
+    try again.
+  - microceph_disk - with ``state=absent`` the module now reads the disks again after the removal and fails when the OSD is still
+    there.
+  - microceph_disk - when the daemon refuses a removal because of the failure domain or the number of OSDs, the message now names
+    the option of the module and says that the OSD is not changed. Before, it said that the OSD can be down and out.
+  - microceph_service - when the change of an RGW option disabled RGW and the enable with the new options failed, the message
+    now says that RGW is disabled on the host.
+  - microceph_service - the check mode diff of an RGW with TLS no longer shows that the certificate goes away when it stays.
+  - The modules now fail when a daemon answers with an HTTP status of 400 or more and the answer has no error text. Before, such
+    an answer was a success.

@@ -1,0 +1,158 @@
+---
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# microcloud_name, microcloud_address and microcloud_admin_interface are not in the options below. Their defaults read
+# the facts, and Ansible checks the options before the role gathers the facts: in a play with "gather_facts: false" the
+# check would fail with "object of type 'dict' has no attribute 'hostname'". The description and the README explain them.
+argument_specs:
+  main:
+    short_description: Install MicroCloud on a group of hosts, form the cluster, and add hosts to it
+    description:
+      - Install the snaps LXD, MicroCeph, MicroOVN and MicroCloud on every host of the group O(microcloud_group).
+      - Form one MicroCloud from the hosts. When a MicroCloud exists, add the hosts of the group that are not members yet.
+      - Run the role on all hosts in one play. It needs root on Ubuntu 22.04 or newer.
+      - The role gathers the facts that it needs.
+      - Three more variables have defaults that come from those facts. V(microcloud_name) is the name of the host in MicroCloud,
+        by default the host name. V(microcloud_address) is the admin address of the host, by default the IPv4 address of the
+        default route. V(microcloud_admin_interface) is the NIC that holds the admin address, by default the NIC of the default route.
+    author:
+      - Sean McAvoy (@smcavoy)
+    options:
+      microcloud_group:
+        description: The inventory group with all hosts of the MicroCloud.
+        type: str
+        default: microcloud
+      microcloud_channels:
+        description: The snap channel of each of the four snaps. All hosts get the same channels.
+        type: dict
+        default:
+          lxd: 6/stable
+          microceph: tentacle/stable
+          microovn: 26.03/stable
+          microcloud: 3/stable
+        options:
+          lxd:
+            description: The channel of the LXD snap.
+            type: str
+          microceph:
+            description: The channel of the MicroCeph snap.
+            type: str
+          microovn:
+            description: The channel of the MicroOVN snap.
+            type: str
+          microcloud:
+            description: The channel of the MicroCloud snap.
+            type: str
+      microcloud_snap_hold:
+        description: Hold the automatic refreshes of the four snaps.
+        type: bool
+        default: true
+      microcloud_uplink_interface:
+        description:
+          - For a host with two NICs, the name of the second NIC. Instances reach the outside through it.
+          - The NIC must have no IPv4 address. Mutually exclusive with O(microcloud_uplink_bridge).
+          - When both are empty, the host gets no OVN uplink.
+        type: str
+        default: ""
+      microcloud_uplink_bridge:
+        description:
+          - For a host with one NIC, the name of a bridge, for example V(br0).
+          - The role makes the bridge on the admin NIC and moves the host address to it. Instances reach the outside through it.
+          - Mutually exclusive with O(microcloud_uplink_interface).
+        type: str
+        default: ""
+      microcloud_manage_network:
+        description:
+          - Let the role write C(/etc/netplan/90-microcloud.yaml) for the uplink and apply it.
+          - Set it to V(false) when the network of the host is ready.
+        type: bool
+        default: true
+      microcloud_ovn:
+        description:
+          - The uplink network of the instances. The role passes the dictionary to the C(ovn) part of the MicroCloud preseed.
+          - Needed when a host has an uplink, with O(microcloud_ovn.ipv4_gateway) and O(microcloud_ovn.ipv4_range), or with C(ipv6_gateway).
+          - MicroCloud reads it only when the cluster forms. The role does not send it when it adds a host.
+        type: dict
+        default: {}
+        options:
+          ipv4_gateway:
+            description: The gateway of the uplink network with its prefix length, for example V(192.0.2.1/24).
+            type: str
+          ipv4_range:
+            description: A range of free addresses on the uplink network for the OVN routers, for example V(192.0.2.100-192.0.2.199).
+            type: str
+          ipv6_gateway:
+            description: The IPv6 gateway of the uplink network with its prefix length.
+            type: str
+          dns_servers:
+            description: The DNS servers for the instances, separated by commas.
+            type: str
+      microcloud_ovn_underlay_ip:
+        description:
+          - An address of this host for the tunnels between the hosts. The role passes it as C(ovn_underlay_ip) of the host.
+          - When it is not set, the tunnels use the admin address.
+        type: str
+      microcloud_ceph_disks:
+        description:
+          - The disks of this host for Ceph. The role passes the list to C(storage.ceph) of the host in the preseed.
+          - An empty list means that this host gives no disk to Ceph.
+        type: list
+        elements: dict
+        default: []
+        options:
+          path:
+            description: The device path of the disk, for example V(/dev/sdb). It must be a block device.
+            type: str
+            required: true
+          wipe:
+            description: Let MicroCloud wipe the disk.
+            type: bool
+          encrypt:
+            description: Let MicroCloud encrypt the disk.
+            type: bool
+      microcloud_local_disk:
+        description:
+          - One disk of this host for local storage. The role passes it to C(storage.local) of the host in the preseed.
+          - An empty dictionary means none.
+        type: dict
+        default: {}
+        options:
+          path:
+            description: The device path of the disk. It must be a block device.
+            type: str
+          wipe:
+            description: Let MicroCloud wipe the disk.
+            type: bool
+      microcloud_ceph:
+        description:
+          - Ceph settings for all hosts. The role passes the dictionary to the C(ceph) part of the MicroCloud preseed.
+          - MicroCloud reads it only when the cluster forms. The role does not send it when it adds a host.
+        type: dict
+        default: {}
+        options:
+          cephfs:
+            description: Make a CephFS file system and a storage pool for it.
+            type: bool
+          internal_network:
+            description: The subnet for the traffic between the Ceph disks. The default of MicroCloud is the admin subnet.
+            type: str
+          public_network:
+            description: The subnet on which clients reach Ceph. The default of MicroCloud is the admin subnet.
+            type: str
+      microcloud_session_passphrase:
+        description:
+          - The passphrase of the trust session in which the hosts join.
+          - Empty means a new random passphrase for each run.
+        type: str
+        default: ""
+        no_log: true
+      microcloud_join_timeout:
+        description: Seconds that the first host waits for the others, and that the others wait for the first.
+        type: int
+        default: 300
+      microcloud_form_timeout:
+        description: Seconds for the whole forming of the cluster.
+        type: int
+        default: 2400

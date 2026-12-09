@@ -1,0 +1,65 @@
+---
+# Two NICs: the second NIC is up and has no address. One NIC: a bridge on the admin NIC takes the host address.
+- name: Read the addresses of the admin NIC
+  ansible.builtin.command: ip -j addr show dev {{ microcloud_admin_interface }}
+  register: microcloud__ip
+  changed_when: false
+  when: microcloud_uplink_bridge | length > 0
+
+# Another netplan file can hold a fixed address of the admin NIC. A later file cannot take a list away, so `netplan set` does it.
+- name: Read the netplan settings of the admin NIC
+  ansible.builtin.command: netplan get ethernets.{{ microcloud_admin_interface }}
+  register: microcloud__np
+  changed_when: false
+  when: microcloud_uplink_bridge | length > 0 and microcloud_uplink_bridge not in ansible_facts['interfaces']
+
+- name: Take the fixed address settings off the admin NIC
+  ansible.builtin.command: netplan set ethernets.{{ microcloud_admin_interface }}.{{ item }}=null
+  loop: [addresses, routes, nameservers, gateway4, gateway6]
+  changed_when: true
+  when:
+    - microcloud_uplink_bridge | length > 0 and microcloud_uplink_bridge not in ansible_facts['interfaces']
+    - item in (microcloud__np.stdout | from_yaml | default({}, true))
+
+- name: Write the netplan file of the uplink
+  ansible.builtin.template:
+    src: netplan.yaml.j2
+    dest: /etc/netplan/90-microcloud.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: microcloud__netplan
+  when: microcloud__uplink | length > 0 and (microcloud_uplink_interface | length > 0 or microcloud_uplink_bridge not in ansible_facts['interfaces'])
+
+- name: Apply the netplan file
+  ansible.builtin.shell: sleep 2 && netplan apply
+  async: 120
+  poll: 0
+  changed_when: true
+  when: microcloud__netplan is changed
+
+- name: Wait for the host after the network change
+  ansible.builtin.wait_for_connection:
+    delay: 8
+    timeout: 180
+  when: microcloud__netplan is changed
+
+- name: Read the network facts again
+  ansible.builtin.setup:
+    gather_subset: [min, network]
+  when: microcloud__netplan is changed
+
+- name: Check the uplink after the change
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - microcloud__uplink in ansible_facts['interfaces']
+      - microcloud_address in ansible_facts['all_ipv4_addresses']
+      - not microcloud_uplink_bridge or microcloud__holders == [microcloud_uplink_bridge]
+    fail_msg: >-
+      The uplink {{ microcloud__uplink }} does not exist, or the host lost its address {{ microcloud_address }},
+      or the address is not only on the bridge (it is on {{ microcloud__holders }}).
+  vars:
+    microcloud__holders: "{{ ansible_facts['interfaces'] | map('replace', '-', '_') | map('extract', ansible_facts) | selectattr('ipv4', 'defined')
+      | selectattr('ipv4.address', 'equalto', microcloud_address) | map(attribute='device') | list }}"
+  when: microcloud__uplink | length > 0

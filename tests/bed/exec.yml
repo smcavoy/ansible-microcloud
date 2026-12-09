@@ -1,0 +1,53 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Run one shell command in the controller of a bed, in /root/run, and copy its output to a local file.
+# The playbook fails when the command fails. Source tests/bed/env.sh first.
+#   MC_COMMAND='ansible-playbook site.yml' ansible-playbook tests/bed/exec.yml -e run=mc1 -e name=role -e dest=/tmp/role.log
+# The output also stays in the controller as /root/run/logs/<name>.log.
+---
+- name: Run a command in the controller of a MicroCloud test bed
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    command_timeout: 3600
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: "{{ command_timeout }}"
+  tasks:
+    - name: Run the command
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [bash, -c, 'mkdir -p logs && eval "$MC_COMMAND" >"logs/$MC_NAME.log" 2>&1']
+        cwd: /root/run
+        environment:
+          MC_COMMAND: "{{ lookup('env', 'MC_COMMAND') }}"
+          MC_NAME: "{{ name }}"
+          ANSIBLE_CONFIG: /root/run/ansible.cfg
+          ANSIBLE_FORCE_COLOR: "0"
+          HOME: /root
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+      register: result
+      failed_when: result.rc is not defined
+
+    - name: Read the output
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [cat, "/root/run/logs/{{ name }}.log"]
+      register: output
+      changed_when: false
+
+    - name: Save the output
+      ansible.builtin.copy:
+        content: "{{ output.stdout }}"
+        dest: "{{ dest }}"
+        mode: "0644"
+
+    - name: Check the exit code
+      ansible.builtin.assert:
+        quiet: true
+        that: result.rc == 0
+        fail_msg: "The command ended with code {{ result.rc }}. Its output is in {{ dest }}."

@@ -1,0 +1,4 @@
+---
+release_summary: >-
+  The first release. The role ``microcloud`` installs MicroCloud on a group of hosts, forms the cluster and adds hosts.
+  The modules ``microcloud_info`` and ``microcloud_preseed`` read the state of MicroCloud and run its preseed.

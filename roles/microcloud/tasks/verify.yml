@@ -1,0 +1,46 @@
+---
+- name: Wait until every member is online in every service
+  smcavoy.microcloud.microcloud_info:
+  register: microcloud__state
+  until: microcloud__state.initialized and microcloud__state.healthy
+  retries: 30
+  delay: 10
+  when: not ansible_check_mode
+
+- name: Check that MicroCloud has all hosts
+  ansible.builtin.assert:
+    quiet: true
+    that: microcloud__members | map('extract', hostvars, 'microcloud__name') | difference(microcloud__state.members | map(attribute='name')) | length == 0
+    fail_msg: "MicroCloud has the members {{ microcloud__state.members | map(attribute='name') | list }}, not all of the inventory."
+  when: not ansible_check_mode
+
+- name: Read the LXD cluster members
+  smcavoy.lxd.lxd_cluster_member_info:
+  register: microcloud__lxd_members
+  when: not ansible_check_mode and microcloud__members | length > 1
+
+- name: Read the LXD storage pools
+  smcavoy.lxd.lxd_storage_pool_info:
+  register: microcloud__lxd_pools
+  when: not ansible_check_mode
+
+- name: Read the LXD networks
+  smcavoy.lxd.lxd_network_info:
+  register: microcloud__lxd_networks
+  when: not ansible_check_mode
+
+- name: Check LXD
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - >-
+        microcloud__members | length == 1
+        or microcloud__lxd_members.members | selectattr('status', 'equalto', 'Online') | list | length == microcloud__state.members | length
+      - not microcloud__any_ceph or 'remote' in microcloud__lxd_pools.storage_pools | map(attribute='name')
+      - not microcloud__any_uplink or microcloud__lxd_networks.networks | selectattr('name', 'equalto', 'UPLINK') | map(attribute='type') | list == ['physical']
+      - not microcloud__any_uplink or microcloud__lxd_networks.networks | selectattr('name', 'equalto', 'default') | map(attribute='type') | list == ['ovn']
+    fail_msg: "LXD does not have all members online, the Ceph pool 'remote', or the networks UPLINK and default."
+  vars:
+    microcloud__any_ceph: "{{ microcloud__members | map('extract', hostvars, 'microcloud__ceph_disks') | select | list | length > 0 }}"
+    microcloud__any_uplink: "{{ microcloud__uplink | length > 0 }}"
+  when: not ansible_check_mode

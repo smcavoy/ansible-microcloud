@@ -1,0 +1,697 @@
+# The info, service and disk modules on a live MicroCloud of three members. Run it after site.yml, on a test cluster: it enables and
+# disables RGW on the first host, and makes the spare disk of the first host an OSD and removes it again (tests/bed/extra.yml makes
+# that disk). "tests/run.sh two-nic" runs it as the steps spare-disk and modules.
+# Without the spare disk the disk part is skipped and the play says so. With -e spare_required=true the play fails then.
+---
+- name: Read MicroCeph and MicroOVN on every member
+  hosts: microcloud
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read MicroCeph
+      smcavoy.microcloud.microceph_info:
+      register: ceph
+
+    - name: Read MicroCeph in check mode
+      smcavoy.microcloud.microceph_info:
+      check_mode: true
+      register: ceph_check
+
+    - name: Check MicroCeph
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - ceph is not changed
+          - ceph.installed and ceph.initialized
+          - ceph.name == inventory_hostname
+          - ceph.members | map(attribute='name') | sort == groups['microcloud'] | sort
+          - ceph.members | map(attribute='status') | unique == ['ONLINE']
+          - ceph.disks | length == groups['microcloud'] | length
+          - ceph.disks | map(attribute='location') | sort == groups['microcloud'] | sort
+          - ceph.disks | map(attribute='path') | select('match', '^/dev/') | list | length == ceph.disks | length
+          - ceph.local_services == ['mds', 'mgr', 'mon']
+          - ceph.services | length == 3 * groups['microcloud'] | length
+          - "'lxd_remote' in ceph.pools | map(attribute='pool')"
+          - ceph.pools | selectattr('pool', 'equalto', 'lxd_remote') | map(attribute='size') | first == 3
+          - "'cluster_network' in ceph.config"
+          - ceph_check.disks == ceph.disks and ceph_check.services == ceph.services
+
+    - name: Read the free disks as the microceph command sees them
+      ansible.builtin.command: microceph disk list --json
+      changed_when: false
+      register: disk_list
+
+    - name: Check that the module finds the same free disks
+      ansible.builtin.assert:
+        quiet: true
+        that: ceph.available_disks | map(attribute='path') | sort == (disk_list.stdout | from_json).AvailableDisks | map(attribute='Path') | sort
+
+    - name: Read MicroOVN
+      smcavoy.microcloud.microovn_info:
+      register: ovn
+
+    - name: Check MicroOVN
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - ovn is not changed
+          - ovn.installed and ovn.initialized
+          - ovn.name == inventory_hostname
+          - ovn.members | map(attribute='name') | sort == groups['microcloud'] | sort
+          - ovn.members | map(attribute='status') | unique == ['ONLINE']
+          - ovn.members | map(attribute='services') | unique == [['central', 'chassis', 'switch']]
+          - ovn.chassis | map(attribute='name') | list == groups['microcloud'] | sort
+          # The Geneve tunnels use the admin addresses.
+          - ovn.chassis | map(attribute='tunnel_address') | list == groups['microcloud'] | sort | map('extract', hostvars, 'ansible_host') | list
+          - ovn.chassis | map(attribute='encaps') | map('length') | unique == [1]
+
+- name: Enable and disable RGW on the first member
+  hosts: microcloud[0]
+  become: true
+  gather_facts: false
+  vars:
+    rgw_port: 8080
+    rgw_ssl_port: 8444
+  tasks:
+    - name: Run the RGW steps and always end with RGW disabled
+      block:
+        - name: Enable RGW in check mode
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port }}"
+          check_mode: true
+          register: rgw_check
+
+        - name: Read the services after the check mode run
+          smcavoy.microcloud.microceph_info:
+          register: ceph
+
+        - name: Check that check mode changed nothing
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - rgw_check is changed
+              - ceph.local_services == ['mds', 'mgr', 'mon']
+
+        - name: Enable RGW
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port }}"
+          register: rgw_on
+
+        - name: Ask RGW over HTTP
+          ansible.builtin.uri:
+            url: "http://{{ ansible_host }}:{{ rgw_port }}/"
+            return_content: true
+          register: rgw_http
+          retries: 3
+          delay: 2
+          until: rgw_http is not failed
+
+        - name: Enable RGW again
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port }}"
+          register: rgw_again
+
+        - name: Enable RGW again in check mode
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port }}"
+          check_mode: true
+          register: rgw_again_check
+
+        - name: Read the services with RGW
+          smcavoy.microcloud.microceph_info:
+          register: ceph
+
+        - name: Check RGW
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - rgw_on is changed
+              - rgw_on.services == ['mds', 'mgr', 'mon', 'rgw']
+              - rgw_on.rgw.port == rgw_port and rgw_on.rgw | length == 1
+              - rgw_http.status == 200
+              - "'ListAllMyBucketsResult' in rgw_http.content"
+              - rgw_again is not changed
+              - rgw_again_check is not changed
+              - ceph.local_services == ['mds', 'mgr', 'mon', 'rgw']
+              - ceph.services | selectattr('service', 'equalto', 'rgw') | map(attribute='location') | list == [inventory_hostname]
+
+        - name: Change RGW to a port that another program has
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ item.port }}"
+          check_mode: "{{ item.check }}"
+          register: rgw_busy
+          failed_when: false
+          # sshd has the port 22 and LXD has the port 8443.
+          loop:
+            - {port: 22, check: true}
+            - {port: 22, check: false}
+            - {port: 8443, check: false}
+
+        - name: Ask RGW on its port after the refusals
+          ansible.builtin.uri:
+            url: "http://{{ ansible_host }}:{{ rgw_port }}/"
+          register: rgw_http_kept
+
+        - name: Check that a port in use is refused and that RGW stays
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - rgw_busy.results | map(attribute='msg') | select('search', 'listens on the port (22|8443) .port., so rgw cannot use it') | list | length == 3
+              - rgw_busy.results | map(attribute='msg') | select('search', 'it is enabled with its old options') | list | length == 3
+              - rgw_busy.results | map(attribute='changed') | unique == [false]
+              - "rgw_busy.results | map(attribute='rgw') | unique == [{'port': rgw_port}]"
+              - rgw_http_kept.status == 200
+
+        - name: Make a certificate
+          ansible.builtin.command: >-
+            openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN={{ inventory_hostname }}
+            -keyout /run/modules-test-rgw.key -out /run/modules-test-rgw.crt
+          args:
+            creates: /run/modules-test-rgw.crt
+
+        - name: Read the certificate and the key
+          ansible.builtin.slurp:
+            src: "/run/modules-test-rgw.{{ item }}"
+          loop: [crt, key]
+          register: pem
+          no_log: true
+
+        - name: Change RGW to another port with TLS
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port + 1 }}"
+            ssl_port: "{{ rgw_ssl_port }}"
+            ssl_certificate: "{{ pem.results[0].content | b64decode }}"
+            ssl_private_key: "{{ pem.results[1].content | b64decode }}"
+          register: rgw_tls
+
+        - name: Ask RGW over HTTPS
+          ansible.builtin.uri:
+            url: "https://{{ ansible_host }}:{{ rgw_ssl_port }}/"
+            validate_certs: false
+          register: rgw_https
+          retries: 3
+          delay: 2
+          until: rgw_https is not failed
+
+        - name: Ask RGW on the new HTTP port
+          ansible.builtin.uri:
+            url: "http://{{ ansible_host }}:{{ rgw_port + 1 }}/"
+          register: rgw_http_new
+          retries: 3
+          delay: 2
+          until: rgw_http_new is not failed
+
+        - name: Set the same RGW options again
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port + 1 }}"
+            ssl_port: "{{ rgw_ssl_port }}"
+            ssl_certificate: "{{ pem.results[0].content | b64decode }}"
+            ssl_private_key: "{{ pem.results[1].content | b64decode }}"
+          register: rgw_tls_again
+
+        - name: Change the HTTP port of RGW with TLS in check mode
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            port: "{{ rgw_port + 2 }}"
+            ssl_port: "{{ rgw_ssl_port }}"
+            ssl_certificate: "{{ pem.results[0].content | b64decode }}"
+            ssl_private_key: "{{ pem.results[1].content | b64decode }}"
+          check_mode: true
+          diff: true
+          register: rgw_tls_check
+
+        - name: Check RGW with TLS
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              # The planned change keeps the certificate: only the port differs.
+              - rgw_tls_check is changed
+              - "rgw_tls_check.diff.before == {'state': 'enabled'} | combine(rgw_tls.rgw)"
+              - "rgw_tls_check.diff.after == rgw_tls_check.diff.before | combine({'port': rgw_port + 2})"
+              - rgw_tls.rgw.ssl_certificate is match('/')
+              - rgw_tls is changed
+              - rgw_tls.rgw.port == rgw_port + 1
+              - rgw_tls.rgw.ssl_port == rgw_ssl_port
+              - rgw_https.status == 200
+              - rgw_http_new.status == 200
+              - rgw_tls_again is not changed
+
+        - name: Disable RGW in check mode
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            state: disabled
+          check_mode: true
+          register: rgw_off_check
+
+        - name: Disable RGW
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            state: disabled
+          register: rgw_off
+
+        - name: Disable RGW again
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            state: disabled
+          register: rgw_off_again
+
+        - name: Check that the RGW ports are closed
+          ansible.builtin.wait_for:
+            host: "{{ ansible_host }}"
+            port: "{{ item }}"
+            state: stopped
+            timeout: 30
+          loop: ["{{ rgw_port }}", "{{ rgw_port + 1 }}", "{{ rgw_ssl_port }}"]
+
+        - name: Check the disable
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - rgw_off_check is changed
+              - rgw_off is changed
+              - rgw_off.services == ['mds', 'mgr', 'mon']
+              - rgw_off_again is not changed
+      always:
+        - name: Leave RGW disabled
+          smcavoy.microcloud.microceph_service:
+            name: rgw
+            state: disabled
+
+        - name: Delete the certificate
+          ansible.builtin.file:
+            path: "/run/modules-test-rgw.{{ item }}"
+            state: absent
+          loop: [crt, key]
+
+- name: Add and remove the spare disk of the first member
+  hosts: microcloud[0]
+  become: true
+  gather_facts: false
+  vars:
+    spare_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_extra
+    spare_required: false
+    ceph_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_ceph
+    second: "{{ groups['microcloud'][1] }}"
+  tasks:
+    - name: Wait for the spare disk when the run needs it
+      ansible.builtin.wait_for:
+        path: "{{ spare_disk }}"
+        timeout: 60
+        msg: "{{ inventory_hostname }} has no spare disk at {{ spare_disk }}. Make it with tests/bed/extra.yml."
+      when: spare_required | bool
+
+    - name: Look for the spare disk
+      ansible.builtin.stat:
+        path: "{{ spare_disk }}"
+      register: spare
+
+    - name: Say that the disk part is skipped
+      ansible.builtin.debug:
+        msg: "SKIPPED: {{ inventory_hostname }} has no spare disk at {{ spare_disk }}. Make it with tests/bed/extra.yml. microceph_disk was NOT tested."
+      when: not spare.stat.exists
+
+    - name: Run the disk steps and always end without the OSD
+      when: spare.stat.exists
+      block:
+        - name: Add the disk in check mode
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            wipe: true
+          check_mode: true
+          register: disk_check
+
+        - name: Add the disk
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            wipe: true
+          register: disk_on
+
+        - name: Add the disk again
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            wipe: true
+          register: disk_again
+
+        - name: Add the disk again by its kernel name
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare.stat.lnk_source }}"
+            wipe: true
+          register: disk_kernel
+
+        - name: Read the disks with the new OSD
+          smcavoy.microcloud.microceph_info:
+          register: ceph
+
+        - name: Check the new OSD
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - disk_check is changed and disk_check.osd is not defined
+              - disk_on is changed
+              - disk_on.disk_path == spare_disk
+              - disk_again is not changed and disk_again.osd == disk_on.osd
+              - disk_kernel is not changed and disk_kernel.osd == disk_on.osd
+              - ceph.disks | length == groups['microcloud'] | length + 1
+              - >-
+                ceph.disks | selectattr('location', 'equalto', inventory_hostname) | selectattr('path', 'equalto', spare_disk)
+                | map(attribute='osd') | list == [disk_on.osd]
+              - spare_disk not in ceph.available_disks | map(attribute='path')
+
+        - name: Wait until Ceph uses the new OSD
+          ansible.builtin.command: ceph osd stat --format json
+          changed_when: false
+          register: osd_stat
+          retries: 30
+          delay: 5
+          until: (osd_stat.stdout | from_json).num_up_osds == groups['microcloud'] | length + 1
+
+        # The first member has two OSDs now and the second member has one. Without the OSD of the second member only two hosts
+        # have an OSD, and three OSDs stay. The daemon then asks for the downgrade of the failure domain, and the confirm option
+        # is enough: the data has another place.
+        - name: Remove the OSD of the second member without the confirm option
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            state: absent
+            timeout: 600
+          delegate_to: "{{ second }}"
+          register: down_refused
+          failed_when: false
+
+        - name: Read the disks after the refusal
+          smcavoy.microcloud.microceph_info:
+          register: ceph_refused
+
+        - name: Remove the OSD of the second member with the confirm option
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            state: absent
+            confirm_failure_domain_downgrade: true
+            timeout: 600
+          delegate_to: "{{ second }}"
+          register: down_confirmed
+
+        - name: Read MicroCeph with two hosts that have an OSD
+          smcavoy.microcloud.microceph_info:
+          register: ceph_down
+
+        - name: Make the disk of the second member an OSD again
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            wipe: true
+          delegate_to: "{{ second }}"
+          register: down_back
+
+        - name: Wait until Ceph uses four OSDs again
+          ansible.builtin.command: ceph osd stat --format json
+          changed_when: false
+          register: osd_stat
+          retries: 30
+          delay: 5
+          until: (osd_stat.stdout | from_json).num_up_osds == groups['microcloud'] | length + 1
+
+        - name: Read MicroCeph with three hosts that have an OSD
+          smcavoy.microcloud.microceph_info:
+          register: ceph_up
+
+        - name: Check the downgrade of the failure domain and the way back
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - "'confirm-failure-domain-downgrade' in down_refused.msg | default('')"
+              - "'The OSD is not changed. Set confirm_failure_domain_downgrade to true' in down_refused.msg | default('')"
+              - ceph_refused.disks | length == groups['microcloud'] | length + 1
+              - down_confirmed is changed
+              - ceph_down.disks | selectattr('location', 'equalto', second) | list | length == 0
+              - ceph_down.pools | selectattr('pool', 'equalto', 'lxd_remote') | map(attribute='crush_rule') | first == 'microceph_auto_osd'
+              - down_back is changed and down_back.osd != down_confirmed.osd
+              - ceph_up.disks | selectattr('location', 'equalto', second) | map(attribute='osd') | list == [down_back.osd]
+              - ceph_up.pools | selectattr('pool', 'equalto', 'lxd_remote') | map(attribute='crush_rule') | first == 'microceph_auto_host'
+
+        - name: Remove the disk in check mode
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            state: absent
+          check_mode: true
+          register: disk_off_check
+
+        - name: Remove the disk
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            state: absent
+            timeout: 600
+          register: disk_off
+
+        - name: Remove the disk again
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            state: absent
+          register: disk_off_again
+
+        - name: Read the disks without the OSD
+          smcavoy.microcloud.microceph_info:
+          register: ceph
+
+        - name: Check the removal
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - disk_off_check is changed and disk_off_check.osd == disk_on.osd
+              - disk_off is changed and disk_off.osd == disk_on.osd
+              - disk_off_again is not changed and disk_off_again.osd is not defined
+              - ceph.disks | length == groups['microcloud'] | length
+              - ceph.disks | map(attribute='location') | sort == groups['microcloud'] | sort
+              - spare_disk in ceph.available_disks | map(attribute='path')
+      always:
+        - name: Leave the disk of the second member in Ceph
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            wipe: true
+          delegate_to: "{{ second }}"
+
+        - name: Leave the disk out of Ceph
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ spare_disk }}"
+            state: absent
+            timeout: 600
+
+# Three hosts with one OSD each. MicroCeph 20.2.1 removes one of them only with force and the confirm option together, and Ceph
+# then has two copies of the data until the disk is an OSD again.
+- name: Remove the only OSD of the first member with force and add it again
+  hosts: microcloud[0]
+  become: true
+  gather_facts: false
+  vars:
+    ceph_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_ceph
+  tasks:
+    - name: Run the force steps and always end with the OSD
+      block:
+        - name: Wait until Ceph is healthy before the removal
+          ansible.builtin.command: ceph health
+          changed_when: false
+          register: health
+          retries: 30
+          delay: 10
+          until: health.stdout is match('HEALTH_OK')
+
+        - name: Remove the OSD with options that are not enough
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            state: absent
+            force: "{{ item.force }}"
+            confirm_failure_domain_downgrade: "{{ item.confirm }}"
+            timeout: 300
+          loop:
+            - {force: false, confirm: false}
+            - {force: true, confirm: false}
+            - {force: false, confirm: true}
+          register: refused
+          failed_when: false
+
+        - name: Read the disks after the refusals
+          smcavoy.microcloud.microceph_info:
+          register: ceph_three
+
+        - name: Remove the OSD with force and the confirm option in check mode
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            state: absent
+            force: true
+            confirm_failure_domain_downgrade: true
+          check_mode: true
+          register: force_check
+
+        - name: Remove the OSD with force and the confirm option
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            state: absent
+            force: true
+            confirm_failure_domain_downgrade: true
+            timeout: 300
+          register: forced
+
+        - name: Read MicroCeph with two OSDs
+          smcavoy.microcloud.microceph_info:
+          register: ceph_two
+
+        - name: Read the Ceph health with two OSDs
+          ansible.builtin.command: ceph health
+          changed_when: false
+          register: health_two
+
+        - name: Make the disk an OSD again
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            wipe: true
+          register: force_back
+
+        - name: Check the removal with force
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - "'confirm-failure-domain-downgrade' in refused.results[0].msg | default('')"
+              - "'confirm-failure-domain-downgrade' in refused.results[1].msg | default('')"
+              - "'we need at least 3 OSDs' in refused.results[2].msg | default('')"
+              - "'The OSD is not changed.' in refused.results[2].msg | default('')"
+              - ceph_three.disks | length == groups['microcloud'] | length
+              - force_check is changed and force_check.osd == forced.osd
+              - forced is changed
+              - ceph_two.disks | length == groups['microcloud'] | length - 1
+              - ceph_two.disks | selectattr('location', 'equalto', inventory_hostname) | list | length == 0
+              - ceph_disk in ceph_two.available_disks | map(attribute='path')
+              - health_two.stdout is match('HEALTH_WARN')
+              - force_back is changed and force_back.osd != forced.osd
+      always:
+        - name: Leave the disk in Ceph
+          smcavoy.microcloud.microceph_disk:
+            path: "{{ ceph_disk }}"
+            wipe: true
+
+- name: Disable and enable mds and mon to test the check before a disable
+  hosts: microcloud
+  become: true
+  gather_facts: false
+  vars:
+    first: "{{ groups['microcloud'][0] }}"
+    second: "{{ groups['microcloud'][1] }}"
+    two_mons: monitor map of Ceph has 2 mons
+  tasks:
+    - name: Run the guard steps and always end with every mds and mon
+      block:
+        - name: Disable mds on every member, one member at a time
+          smcavoy.microcloud.microceph_service:
+            name: mds
+            state: disabled
+          throttle: 1
+          register: mds_off
+          failed_when: false
+
+        - name: Disable the last mds with force
+          smcavoy.microcloud.microceph_service:
+            name: mds
+            state: disabled
+            force: true
+          register: mds_forced
+          when: mds_off.msg is defined
+
+        - name: Read MicroCeph without an mds
+          smcavoy.microcloud.microceph_info:
+          register: ceph_no_mds
+
+        - name: Enable mds on every member
+          smcavoy.microcloud.microceph_service:
+            name: mds
+          register: mds_on
+
+        - name: Disable the mon of the first member
+          smcavoy.microcloud.microceph_service:
+            name: mon
+            state: disabled
+          register: mon_off
+          when: inventory_hostname == first
+
+        - name: Disable the mon of the second member, which would leave one mon of two
+          smcavoy.microcloud.microceph_service:
+            name: mon
+            state: disabled
+          check_mode: "{{ item }}"
+          register: mon_refused
+          failed_when: false
+          loop: [true, false]
+          when: inventory_hostname == second
+
+        - name: Read MicroCeph with two mons
+          smcavoy.microcloud.microceph_info:
+          register: ceph_two_mons
+
+        - name: Enable the mon of the first member again
+          smcavoy.microcloud.microceph_service:
+            name: mon
+          register: mon_on
+          when: inventory_hostname == first
+
+        - name: Check the guard
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              # Two members lost their mds, and the member that came last was refused.
+              - ansible_play_hosts_all | map('extract', hostvars, 'mds_off') | selectattr('changed') | list | length == 2
+              - ansible_play_hosts_all | map('extract', hostvars, 'mds_off') | selectattr('msg', 'defined') | list | length == 1
+              - mds_off.msg is not defined or mds_off.msg is search('is the last mds of the cluster')
+              - mds_off.msg is not defined or mds_forced is changed
+              - ceph_no_mds.services | selectattr('service', 'equalto', 'mds') | list == []
+              - mds_on is changed
+              - inventory_hostname != first or (mon_off is changed and mon_on is changed)
+              - inventory_hostname != second or mon_refused.results | map(attribute='changed') | unique == [false]
+              - inventory_hostname != second or mon_refused.results | map(attribute='msg') | select('search', two_mons) | list | length == 2
+              - >-
+                ceph_two_mons.services | selectattr('service', 'equalto', 'mon') | map(attribute='location') | sort
+                == groups['microcloud'] | difference([first]) | sort
+      always:
+        - name: Leave a mon on every member
+          smcavoy.microcloud.microceph_service:
+            name: mon
+          throttle: 1
+
+        - name: Leave an mds on every member
+          smcavoy.microcloud.microceph_service:
+            name: mds
+
+- name: Check that the cluster is as before
+  hosts: microcloud
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait until Ceph is healthy
+      ansible.builtin.command: ceph health
+      changed_when: false
+      register: health
+      retries: 30
+      delay: 10
+      until: health.stdout is match('HEALTH_OK')
+      # One answer is enough for the cluster. The play uses the default strategy, linear.
+      run_once: true # noqa: run-once[task]
+
+    - name: Read MicroCloud
+      smcavoy.microcloud.microcloud_info:
+      register: cloud
+
+    - name: Read MicroCeph
+      smcavoy.microcloud.microceph_info:
+      register: ceph
+
+    - name: Check the end state
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - cloud.healthy
+          - ceph.local_services == ['mds', 'mgr', 'mon']
+          - ceph.disks | length == groups['microcloud'] | length
+          - ceph.disks | map(attribute='location') | sort == groups['microcloud'] | sort
+          - ceph.pools | selectattr('pool', 'equalto', 'lxd_remote') | map(attribute='crush_rule') | first == 'microceph_auto_host'

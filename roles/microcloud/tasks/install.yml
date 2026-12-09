@@ -1,0 +1,60 @@
+---
+- name: Read the installed snaps
+  ansible.builtin.command: snap list --color=never
+  register: microcloud__snaps
+  changed_when: false
+  failed_when: false
+
+- name: Install the snaps
+  ansible.builtin.command: snap install {{ item.key }} --channel={{ item.value }} --cohort=+
+  loop: "{{ microcloud_channels | dict2items }}"
+  loop_control:
+    label: "{{ item.key }} {{ item.value }}"
+  when: microcloud__snaps.stdout_lines | select('match', '^' ~ item.key ~ '\\s') | list | length == 0
+  changed_when: true
+  register: microcloud__install
+  retries: 3
+  delay: 10
+  until: microcloud__install is not failed
+
+- name: Move a snap that has another channel
+  ansible.builtin.command: snap refresh {{ item.key }} --channel={{ item.value }} --cohort=+
+  loop: "{{ microcloud_channels | dict2items }}"
+  loop_control:
+    label: "{{ item.key }} {{ item.value }}"
+  when:
+    - microcloud__snaps.stdout_lines | select('match', '^' ~ item.key ~ '\\s') | list | length == 1
+    - (microcloud__snaps.stdout_lines | select('match', '^' ~ item.key ~ '\\s') | first).split()[3] not in [item.value, 'latest/' ~ item.value]
+    - (microcloud__snaps.stdout_lines | select('match', '^' ~ item.key ~ '\\s') | first).split()[3] ~ '/stable' != item.value
+  changed_when: true
+
+- name: Read the snaps again
+  ansible.builtin.command: snap list --color=never {{ microcloud_channels | list | join(' ') }}
+  register: microcloud__snaps_now
+  changed_when: false
+
+- name: Hold the snap refreshes
+  ansible.builtin.command: snap refresh --hold {{ microcloud_channels | list | join(' ') }}
+  when:
+    - microcloud_snap_hold | bool
+    - microcloud__snaps_now.stdout_lines[1:] | reject('search', 'held') | list | length > 0
+  changed_when: true
+
+- name: Keep the snap versions of this host
+  ansible.builtin.set_fact:
+    microcloud__versions: "{{ microcloud__snaps_now.stdout_lines[1:] | map('regex_replace', '^(\\S+)\\s+(\\S+)\\s+(\\S+).*$', '\\1=\\2/\\3') | sort | list }}"
+
+- name: Stop when the hosts have different snap versions
+  ansible.builtin.assert:
+    quiet: true
+    that: microcloud__versions == hostvars[microcloud__members[0]]['microcloud__versions']
+    fail_msg: >-
+      The snaps differ from {{ microcloud__members[0] }}: {{ microcloud__versions }}
+      and {{ hostvars[microcloud__members[0]]['microcloud__versions'] }}
+
+- name: Wait for the daemons
+  ansible.builtin.command: "{{ item }}"
+  changed_when: false
+  loop:
+    - /snap/bin/lxd waitready --timeout=300
+    - /snap/bin/microcloud waitready --timeout=300

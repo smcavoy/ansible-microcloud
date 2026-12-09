@@ -1,0 +1,50 @@
+---
+# The inventory group with all hosts of the MicroCloud.
+microcloud_group: microcloud
+
+# Snap channels. All hosts get the same ones.
+microcloud_channels:
+  lxd: 6/stable
+  microceph: tentacle/stable
+  microovn: 26.03/stable
+  microcloud: 3/stable
+# Hold automatic snap refreshes, as the MicroCloud documentation asks.
+microcloud_snap_hold: true
+
+# The name and the admin address of this host. The address must not change later.
+microcloud_name: "{{ ansible_facts['hostname'] }}"
+microcloud_address: "{{ ansible_facts['default_ipv4']['address'] }}"
+# The NIC that holds the admin address.
+microcloud_admin_interface: "{{ ansible_facts['default_ipv4']['interface'] }}"
+
+# Where the instances reach the outside. Set one of the two, or none for a MicroCloud without OVN.
+#   Two NICs: the name of the second NIC. It must have no address.
+microcloud_uplink_interface: ""
+#   One NIC: the name of a bridge, for example br0. The role makes it on the admin NIC and moves the host address to it
+#   (DHCP, or the fixed addresses, routes and name servers that netplan has for the NIC).
+microcloud_uplink_bridge: ""
+# Let the role write /etc/netplan/90-microcloud.yaml for the uplink. Set false when the host network is ready.
+microcloud_manage_network: true
+
+# The uplink network: the gateway with its prefix, a range of free addresses for the OVN routers, DNS servers.
+microcloud_ovn: {}
+#   ipv4_gateway: 192.0.2.1/24
+#   ipv4_range: 192.0.2.100-192.0.2.199
+#   dns_servers: 192.0.2.1
+
+# Disks of this host for Ceph, and one disk for local storage. Empty means none.
+microcloud_ceph_disks: []
+#   - path: /dev/sdb
+#     wipe: true
+microcloud_local_disk: {}
+#   path: /dev/sdc
+#   wipe: true
+# Ceph settings for all hosts: cephfs, internal_network, public_network.
+microcloud_ceph: {}
+
+# The passphrase of the trust session. Empty means a random one for each run.
+microcloud_session_passphrase: ""
+# Seconds that the first host waits for the others, and that the others wait for the first.
+microcloud_join_timeout: 300
+# Seconds for the whole forming of the cluster.
+microcloud_form_timeout: 2400

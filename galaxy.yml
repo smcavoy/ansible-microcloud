@@ -1,0 +1,29 @@
+---
+namespace: smcavoy
+name: microcloud
+version: 0.1.0
+readme: README.md
+authors:
+  - Sean McAvoy
+description: Bring up and manage MicroCloud (LXD, MicroCeph, MicroOVN) on one or more hosts.
+license:
+  - GPL-3.0-or-later
+tags:
+  - microcloud
+  - lxd
+  - ceph
+  - ovn
+  - cloud
+repository: https://github.com/smcavoy/ansible-microcloud
+homepage: https://github.com/smcavoy/ansible-microcloud
+issues: https://github.com/smcavoy/ansible-microcloud/issues
+dependencies:
+  smcavoy.lxd: ">=0.2.0"
+build_ignore:
+  - ci
+  - AGENTS.md
+  - .github
+  - docs/design
+  - demo
+  - tests/output
+  - "*.tar.gz"

@@ -1,0 +1,7 @@
+tests/output/
+__pycache__/
+*.pyc
+.ansible/
+demo/control.pub
+demo/*.gif
+demo/*.mp4

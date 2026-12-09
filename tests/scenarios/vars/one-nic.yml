@@ -1,0 +1,13 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Group variables of a bed with one NIC. The role makes the bridge br0 on the NIC, and the bridge is the uplink.
+# The uplink network is the admin network. The DHCP range of the bed is .50 to .99, so .200 to .249 is free.
+# tests/bed/controller.yml fills in adm_net and vm_net.
+---
+microcloud_ceph_disks: [{path: /dev/sdb, wipe: true}]
+microcloud_uplink_bridge: br0
+microcloud_ovn:
+  ipv4_gateway: "{{ adm_net }}.1/24"
+  ipv4_range: "{{ adm_net }}.200-{{ adm_net }}.249"

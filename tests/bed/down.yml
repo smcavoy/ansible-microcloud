@@ -1,0 +1,62 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Delete a test bed: every instance, volume and network with the prefix "<run>-". Source tests/bed/env.sh first.
+#   ansible-playbook tests/bed/down.yml -e run=mc1
+# The playbook does not release the lease. tests/run.sh does that, or "lxdtest lease release" by hand.
+---
+- name: Delete a MicroCloud test bed
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 600
+  tasks:
+    - name: Check the run name
+      ansible.builtin.assert:
+        quiet: true
+        that: run is match('^[a-z][a-z0-9]{1,7}$')
+        fail_msg: "The run name must be 2 to 8 lower-case letters and digits."
+    - name: Read the instances
+      smcavoy.lxd.lxd_instance_info:
+      register: inst
+    - name: Delete the instances of the run
+      smcavoy.lxd.lxd_instance:
+        name: "{{ item }}"
+        state: absent
+        force: true
+      loop: "{{ inst.instances | map(attribute='name') | select('match', '^' ~ run ~ '-') | list }}"
+    - name: Read the pool of the default profile
+      smcavoy.lxd.lxd_profile_info:
+        name: default
+      register: prof
+    - name: Read the volumes
+      smcavoy.lxd.lxd_storage_volume_info:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+      register: vols
+    - name: Delete the volumes of the run
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        name: "{{ item.name }}"
+        content_type: "{{ item.content_type }}"
+        state: absent
+      loop: "{{ vols.storage_volumes | selectattr('type', 'equalto', 'custom') | selectattr('name', 'match', '^' ~ run ~ '-') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+    - name: Read the networks
+      smcavoy.lxd.lxd_network_info:
+      register: nets
+    - name: Delete the networks of the run
+      smcavoy.lxd.lxd_network:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ nets.networks | selectattr('managed') | map(attribute='name') | select('match', '^' ~ run ~ '-') | list }}"
+    # Beds made before the key moved into the controller kept it in this folder on the machine of the run.
+    - name: Delete the old state folder of the run
+      ansible.builtin.file:
+        path: "{{ lookup('env', 'HOME') }}/.cache/mcbed/{{ run }}"
+        state: absent

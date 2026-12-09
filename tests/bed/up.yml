@@ -1,0 +1,167 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Make a test bed: networks, member VMs and a controller container in one LXD project, with the smcavoy.lxd modules.
+# Every object has the prefix "<run>-". Source tests/bed/env.sh first.
+#   ansible-playbook tests/bed/up.yml -e run=mc1 -e members=3 -e nics=2 -e oct=10
+# The playbook takes no lease. Take one first: tests/run.sh does that, or "lxdtest lease take" by hand.
+# The SSH key of the bed is made in the controller and stays there. The members get the public key.
+---
+- name: Make a MicroCloud test bed
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    members: 3
+    nics: 1
+    oct: 10
+    cpu: 2
+    memory_gib: 6
+    root_gib: 12
+    ceph_gib: 8
+    image_vm: mcbed/ubuntu-26.04-vm
+    image_ct: mcbed/ubuntu-26.04-ct
+    adm_net: "10.253.{{ oct }}"
+    vm_net: "10.253.{{ oct | int + 1 }}"
+    names: "{{ range(1, members | int + 1) | map('string') | map('regex_replace', '^', run ~ '-n') | list }}"
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 600
+  tasks:
+    - name: Check the arguments
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - run is match('^[a-z][a-z0-9]{1,7}$')
+          - members | int >= 1 and members | int <= 8
+          - nics | int in [1, 2]
+          - oct | int >= 1 and oct | int <= 253
+        fail_msg: "Needed: run of 2 to 8 lower-case letters and digits, members 1 to 8, nics 1 or 2, oct 1 to 253."
+
+    - name: Make the admin network
+      smcavoy.lxd.lxd_network:
+        name: "{{ run }}-adm"
+        type: bridge
+        config:
+          ipv4.address: "{{ adm_net }}.1/24"
+          ipv4.nat: "true"
+          ipv4.dhcp.ranges: "{{ adm_net }}.50-{{ adm_net }}.99"
+          ipv6.address: none
+
+    - name: Make the network of the second NIC
+      smcavoy.lxd.lxd_network:
+        name: "{{ run }}-vm"
+        type: bridge
+        config:
+          ipv4.address: "{{ vm_net }}.1/24"
+          ipv4.nat: "true"
+          ipv4.dhcp: "false"
+          ipv6.address: none
+      when: nics | int == 2
+
+    - name: Read the pool of the default profile
+      smcavoy.lxd.lxd_profile_info:
+        name: default
+      register: prof
+
+    - name: Make the controller
+      smcavoy.lxd.lxd_instance:
+        name: "{{ run }}-ctl"
+        type: container
+        source:
+          image: "{{ image_ct }}"
+        config:
+          limits.cpu: "1"
+          limits.memory: 1GiB
+        devices:
+          root: {type: disk, path: /, pool: "{{ prof.profiles[0].devices.root.pool }}", size: 6GiB}
+          eth0: {type: nic, name: eth0, network: "{{ run }}-adm", ipv4.address: "{{ adm_net }}.5"}
+        wait_for:
+          - type: ipv4
+
+    - name: Install Ansible and the SSH client in the controller when the image has none
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command:
+          - sh
+          - -c
+          - >-
+            if command -v ansible-playbook >/dev/null && command -v ssh-keygen >/dev/null; then exit 0; fi;
+            export DEBIAN_FRONTEND=noninteractive;
+            apt-get update -q >/dev/null && apt-get install -y -q ansible-core openssh-client >/dev/null && echo installed
+        timeout: 900
+      register: tools
+      changed_when: "'installed' in tools.stdout"
+      retries: 3
+      delay: 10
+      until: tools is not failed
+
+    - name: Make the SSH folder in the controller
+      smcavoy.lxd.lxd_instance_file:
+        instance: "{{ run }}-ctl"
+        path: /root/.ssh
+        type: directory
+        mode: "0700"
+
+    - name: Make the SSH key of the bed in the controller
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [sh, -c, "ssh-keygen -q -t ed25519 -N '' -C mcbed-{{ run }} -f /root/.ssh/id_ed25519"]
+        creates: /root/.ssh/id_ed25519
+
+    - name: Read the public key
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [cat, /root/.ssh/id_ed25519.pub]
+      register: pubkey
+      changed_when: false
+
+    - name: Make the Ceph disks
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        name: "{{ item }}-ceph"
+        content_type: block
+        config:
+          size: "{{ ceph_gib }}GiB"
+      loop: "{{ names }}"
+
+    - name: Make the members
+      smcavoy.lxd.lxd_instance:
+        name: "{{ item }}"
+        type: virtual-machine
+        source:
+          image: "{{ image_vm }}"
+        config:
+          limits.cpu: "{{ cpu }}"
+          limits.memory: "{{ memory_gib }}GiB"
+          cloud-init.user-data: |
+            #cloud-config
+            hostname: {{ item }}
+            disable_root: false
+            ssh_authorized_keys:
+              - {{ pubkey.stdout | trim }}
+        devices: "{{ base | combine(second if nics | int == 2 else {}) }}"
+        wait_for:
+          - type: agent
+        wait_timeout: 600
+      vars:
+        idx: "{{ ansible_loop.index }}"
+        base:
+          root: {type: disk, path: /, pool: "{{ prof.profiles[0].devices.root.pool }}", size: "{{ root_gib }}GiB"}
+          eth0: {type: nic, name: eth0, network: "{{ run }}-adm", ipv4.address: "{{ adm_net }}.1{{ idx }}"}
+          ceph: {type: disk, pool: "{{ prof.profiles[0].devices.root.pool }}", source: "{{ item }}-ceph"}
+        second:
+          eth1: {type: nic, name: eth1, network: "{{ run }}-vm"}
+      loop: "{{ names }}"
+      loop_control:
+        extended: true
+
+    - name: Wait for cloud-init in the members
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ item }}"
+        command: [cloud-init, status, --wait]
+        ok_rc: [0, 2]
+      changed_when: false
+      loop: "{{ names }}"

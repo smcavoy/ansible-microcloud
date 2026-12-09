@@ -1,0 +1,12 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Group variables of a bed with two NICs. The second NIC of each member is the uplink.
+# tests/bed/controller.yml fills in adm_net and vm_net.
+---
+microcloud_ceph_disks: [{path: /dev/sdb, wipe: true}]
+microcloud_uplink_interface: enp6s0
+microcloud_ovn:
+  ipv4_gateway: "{{ vm_net }}.1/24"
+  ipv4_range: "{{ vm_net }}.100-{{ vm_net }}.199"

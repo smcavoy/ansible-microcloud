@@ -1,0 +1,49 @@
+# Written by the role smcavoy.microcloud.microcloud. The uplink of the OVN networks.
+network:
+  version: 2
+{% if microcloud_uplink_interface %}
+  ethernets:
+    {{ microcloud_uplink_interface }}:
+      dhcp4: false
+      dhcp6: false
+      accept-ra: false
+      link-local: []
+      optional: true
+{% else %}
+{% set nic = (microcloud__ip.stdout | from_json)[0] %}
+{% set v4 = nic.addr_info | selectattr('family', 'equalto', 'inet') | selectattr('scope', 'equalto', 'global') | list %}
+{% set dynamic = v4 | selectattr('dynamic', 'defined') | list | length > 0 %}
+  ethernets:
+    {{ microcloud_admin_interface }}:
+      dhcp4: false
+      dhcp6: false
+  bridges:
+    {{ microcloud_uplink_bridge }}:
+      interfaces: [{{ microcloud_admin_interface }}]
+      macaddress: "{{ nic.address }}"
+      parameters:
+        stp: false
+        forward-delay: 0
+{% set np = microcloud__np.stdout | from_yaml | default({}, true) %}
+{% if dynamic %}
+      dhcp4: true
+{% elif np.addresses is defined %}
+      dhcp4: false
+{% for key in ['addresses', 'routes', 'nameservers', 'gateway4', 'gateway6'] if np[key] is defined %}
+      {{ key }}: {{ np[key] | to_json }}
+{% endfor %}
+{% else %}
+      dhcp4: false
+      addresses:
+{% for a in v4 %}
+        - {{ a.local }}/{{ a.prefixlen }}
+{% endfor %}
+      routes:
+        - to: default
+          via: {{ ansible_facts['default_ipv4']['gateway'] }}
+{% if ansible_facts['dns']['nameservers'] | default([]) | reject('match', '^127\\.') | list %}
+      nameservers:
+        addresses: {{ ansible_facts['dns']['nameservers'] | reject('match', '^127\\.') | list | to_json }}
+{% endif %}
+{% endif %}
+{% endif %}

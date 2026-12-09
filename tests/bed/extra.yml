@@ -1,0 +1,55 @@
+# One spare block volume for a member of a bed, to test microceph_disk. The device name in the VM is "extra":
+# /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_extra.
+#   ansible-playbook tests/bed/extra.yml -e run=mc1 -e member=mc1-n1 -e state=present
+#   ansible-playbook tests/bed/extra.yml -e run=mc1 -e member=mc1-n1 -e state=absent
+---
+- name: Add or remove the spare disk of a member
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    member: "{{ run }}-n1"
+    state: present
+    size_gib: 4
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 600
+  tasks:
+    - name: Check the names
+      ansible.builtin.assert:
+        that:
+          - member is match('^' ~ run ~ '-n[0-9]+$')
+          - state in ['present', 'absent']
+
+    - name: Read the pool of the default profile
+      smcavoy.lxd.lxd_profile_info:
+        name: default
+      register: prof
+
+    - name: Make the spare volume
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        name: "{{ member }}-extra"
+        content_type: block
+        config:
+          size: "{{ size_gib }}GiB"
+      when: state == 'present'
+
+    - name: Attach or detach the spare volume
+      smcavoy.lxd.lxd_instance_device:
+        instance: "{{ member }}"
+        name: extra
+        state: "{{ state }}"
+        properties:
+          type: disk
+          pool: "{{ prof.profiles[0].devices.root.pool }}"
+          source: "{{ member }}-extra"
+
+    - name: Delete the spare volume
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        name: "{{ member }}-extra"
+        content_type: block
+        state: absent
+      when: state == 'absent'

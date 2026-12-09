@@ -1,0 +1,21 @@
+---
+- name: Check the host
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [microcloud_preflight]
+
+- name: Set up the uplink interface
+  ansible.builtin.import_tasks: network.yml
+  when: microcloud_manage_network | bool
+  tags: [microcloud_network]
+
+- name: Install the snaps
+  ansible.builtin.import_tasks: install.yml
+  tags: [microcloud_install]
+
+- name: Form the MicroCloud or add hosts
+  ansible.builtin.import_tasks: form.yml
+  tags: [microcloud_form]
+
+- name: Check the result
+  ansible.builtin.import_tasks: verify.yml
+  tags: [microcloud_verify]

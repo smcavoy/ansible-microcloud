@@ -1,0 +1,7 @@
+---
+- name: Bring up MicroCloud
+  hosts: microcloud
+  become: true
+  gather_facts: false
+  roles:
+    - smcavoy.microcloud.microcloud

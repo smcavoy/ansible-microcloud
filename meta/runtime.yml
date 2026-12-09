@@ -1,0 +1,10 @@
+---
+requires_ansible: ">=2.19.0"
+action_groups:
+  microcloud:
+    - microcloud_info
+    - microcloud_preseed
+    - microceph_info
+    - microceph_disk
+    - microceph_service
+    - microovn_info

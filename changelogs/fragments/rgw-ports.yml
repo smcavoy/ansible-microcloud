@@ -1,0 +1,7 @@
+---
+bugfixes:
+  - microceph_service - before the module enables or changes ``rgw``, it now checks that no other program of the host listens on
+    the ports of the new ``rgw``, and fails when one does. ``rgw`` stays as it was then. Before, MicroCeph reported a success, the
+    task was a change, and ``rgw`` did not listen. Check mode makes this check too.
+  - microceph_service - after the module enabled ``rgw``, it now waits up to 30 seconds until the ports accept a connection, and
+    fails when they do not. Before, the task was a change when MicroCeph reported a success.

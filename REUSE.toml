@@ -1,0 +1,25 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+version = 1
+
+# Files that cannot hold a license header, and files of the first cut that have none yet.
+[[annotations]]
+path = [
+  "COPYING",
+  "galaxy.yml",
+  "meta/**",
+  "roles/**",
+  "tests/**",
+  "docs/design/**",
+  "demo/**",
+  "changelogs/fragments/**",
+  "changelogs/changelog.yaml",
+  "CHANGELOG.md",
+  ".gitignore",
+  "**/.gitignore",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Sean McAvoy"
+SPDX-License-Identifier = "GPL-3.0-or-later"

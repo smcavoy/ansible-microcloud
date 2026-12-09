@@ -1,0 +1,48 @@
+---
+- name: Read MicroCloud on the host
+  smcavoy.microcloud.microcloud_info:
+  register: microcloud__info
+
+- name: Find the members, the new hosts and the first host
+  ansible.builtin.set_fact:
+    microcloud__existing: "{{ microcloud__members | select('in', microcloud__initialized) | list }}"
+    microcloud__new: "{{ microcloud__members | reject('in', microcloud__initialized) | list }}"
+    microcloud__initiator: "{{ (microcloud__members | select('in', microcloud__initialized) | list + microcloud__members) | first }}"
+    microcloud__passphrase: >-
+      {{ microcloud_session_passphrase
+         or lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}
+  vars:
+    microcloud__initialized: >-
+      {{ microcloud__members | map('extract', hostvars) | selectattr('microcloud__info.initialized')
+         | map(attribute='inventory_hostname') | list }}
+  run_once: true
+  no_log: true
+
+- name: Build the preseed
+  ansible.builtin.set_fact:
+    microcloud__preseed: "{{ lookup('ansible.builtin.template', 'preseed.yaml.j2') | from_yaml }}"
+  run_once: true
+
+- name: Start the forming of the cluster
+  smcavoy.microcloud.microcloud_preseed:
+    preseed: "{{ microcloud__preseed }}"
+    session_passphrase: "{{ microcloud__passphrase }}"
+    initiator: "{{ inventory_hostname == microcloud__initiator }}"
+    join_timeout: "{{ microcloud_join_timeout }}"
+    timeout: "{{ microcloud_form_timeout }}"
+  async: "{{ microcloud_form_timeout | int + 120 }}"
+  poll: 0
+  register: microcloud__job
+  when:
+    - microcloud__new | length > 0
+    - inventory_hostname in microcloud__new + [microcloud__initiator]
+    - not ansible_check_mode
+
+- name: Wait for the cluster
+  ansible.builtin.async_status:
+    jid: "{{ microcloud__job.ansible_job_id }}"
+  register: microcloud__formed
+  until: microcloud__formed.finished
+  retries: "{{ ((microcloud_form_timeout | int + 120) / 10) | int }}"
+  delay: 10
+  when: microcloud__job.ansible_job_id is defined

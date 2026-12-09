@@ -1,0 +1,119 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Prepare the controller of a bed: copy this collection and smcavoy.lxd into it, and write the inventory and ansible.cfg.
+# Source tests/bed/env.sh first.
+#   ansible-playbook tests/bed/controller.yml -e run=mc1 -e members=3 -e nics=2 -e oct=10 [-e vars_file=/path/to/vars.yml]
+# vars_file holds the group variables of the inventory. It is a template: adm_net and vm_net are the first three
+# numbers of the admin network and of the network of the second NIC. Default: tests/scenarios/vars/one-nic.yml or two-nic.yml.
+---
+- name: Prepare the controller of a MicroCloud test bed
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    members: 3
+    nics: 1
+    oct: 10
+    adm_net: "10.253.{{ oct }}"
+    vm_net: "10.253.{{ oct | int + 1 }}"
+    repo: "{{ playbook_dir | dirname | dirname }}"
+    vars_file: "{{ repo }}/tests/scenarios/vars/{{ 'two' if nics | int == 2 else 'one' }}-nic.yml"
+    names: "{{ range(1, members | int + 1) | map('string') | map('regex_replace', '^', run ~ '-n') | list }}"
+    base_vars:
+      ansible_user: root
+      ansible_ssh_common_args: -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    lxd_collection: "{{ lookup('ansible.builtin.first_found', lxd_collection_search) | dirname }}"
+    lxd_collection_search:
+      files: [MANIFEST.json, galaxy.yml]
+      paths: "{{ lookup('ansible.builtin.config', 'COLLECTIONS_PATHS') | map('regex_replace', '/ansible_collections/?$', '')
+        | map('regex_replace', '$', '/ansible_collections/smcavoy/lxd') | list }}"
+    tar_base: [tar, --exclude=.git, --exclude=./.ansible, --exclude=__pycache__, "--exclude=*.tar.gz", --exclude=./tests/output]
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 900
+  tasks:
+    - name: Make a temporary file for the collections
+      ansible.builtin.tempfile:
+        suffix: .tar
+      register: tar_file
+      changed_when: false
+
+    - name: Copy the collections and write the settings
+      block:
+        - name: Pack this collection
+          ansible.builtin.command:
+            argv: "{{ tar_base + ['-C', repo, '--transform', 's,^\\.,smcavoy/microcloud,', '-cf', tar_file.path, '.'] }}"
+          changed_when: false
+
+        - name: Pack smcavoy.lxd
+          ansible.builtin.command:
+            argv: "{{ tar_base + ['--exclude=./tests', '-C', lxd_collection, '--transform', 's,^\\.,smcavoy/lxd,', '-rf', tar_file.path, '.'] }}"
+          changed_when: false
+
+        - name: Make the folders in the controller
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ run }}-ctl"
+            command: [sh, -c, "mkdir -p /root/run/logs /root/c/ansible_collections && find /root/c/ansible_collections -mindepth 1 -delete"]
+          changed_when: false
+
+        - name: Put the collections into the controller
+          smcavoy.lxd.lxd_instance_file:
+            instance: "{{ run }}-ctl"
+            path: /root/run/collections.tar
+            src: "{{ tar_file.path }}"
+            mode: "0600"
+
+        - name: Unpack the collections
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ run }}-ctl"
+            command: [tar, -C, /root/c/ansible_collections, --no-same-owner, -xf, /root/run/collections.tar]
+          changed_when: false
+
+        - name: Write the inventory
+          smcavoy.lxd.lxd_instance_file:
+            instance: "{{ run }}-ctl"
+            path: /root/run/inventory.yml
+            content: |
+              microcloud:
+                hosts:
+              {% for name in names %}
+                  {{ name }}: {ansible_host: {{ adm_net }}.1{{ loop.index }}}
+              {% endfor %}
+                vars:
+                  {{ group_vars | to_nice_yaml(indent=2) | indent(4) }}
+          vars:
+            group_vars: "{{ base_vars | combine(lookup('ansible.builtin.template', vars_file) | from_yaml) }}"
+
+        - name: Write ansible.cfg
+          smcavoy.lxd.lxd_instance_file:
+            instance: "{{ run }}-ctl"
+            path: /root/run/ansible.cfg
+            content: |
+              [defaults]
+              collections_path=/root/c
+              inventory=/root/run/inventory.yml
+              forks=20
+              host_key_checking=False
+              interpreter_python=auto_silent
+              [ssh_connection]
+              pipelining=True
+
+        - name: Read the Ansible version of the controller
+          smcavoy.lxd.lxd_instance_exec:
+            instance: "{{ run }}-ctl"
+            command: [sh, -c, "ansible --version | head -1"]
+          register: version
+          changed_when: false
+
+        - name: Show the Ansible version of the controller
+          ansible.builtin.debug:
+            msg: "{{ version.stdout | trim }}"
+      always:
+        - name: Delete the temporary file
+          ansible.builtin.file:
+            path: "{{ tar_file.path }}"
+            state: absent
+          changed_when: false
