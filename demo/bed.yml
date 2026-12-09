@@ -1,0 +1,97 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The network and the control machine of the demo, in the LXD project of the test bed.
+# Every object has the prefix "<run>-". Source tests/bed/env.sh first and hold a lease.
+#   ansible-playbook demo/bed.yml [-e run=demo] [-e oct=70]
+# The control machine is a container from the Canonical image of Ubuntu 26.04. It gets ansible-core, the SSH client and
+# asciinema from the Ubuntu archive, a user "demo" with a new SSH key, and the names mc1 to mc3 in /etc/hosts.
+---
+- name: Make the network and the control machine of the demo
+  hosts: localhost
+  gather_facts: false
+  vars:
+    run: demo
+    oct: 70
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    adm_net: "10.253.{{ oct }}"
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 900
+  tasks:
+    - name: Make the network
+      smcavoy.lxd.lxd_network:
+        name: "{{ run }}-adm"
+        type: bridge
+        config:
+          ipv4.address: "{{ adm_net }}.1/24"
+          ipv4.nat: "true"
+          ipv4.dhcp.ranges: "{{ adm_net }}.50-{{ adm_net }}.99"
+          ipv6.address: none
+
+    - name: Read the pool of the default profile
+      smcavoy.lxd.lxd_profile_info:
+        name: default
+      register: prof
+
+    - name: Make the control machine
+      smcavoy.lxd.lxd_instance:
+        name: "{{ run }}-ctl"
+        type: container
+        source:
+          image: "26.04"
+          image_registry: ubuntu
+        config:
+          limits.cpu: "2"
+          limits.memory: 2GiB
+          cloud-init.user-data: |
+            #cloud-config
+            hostname: control
+        devices:
+          root: {type: disk, path: /, pool: "{{ prof.profiles[0].devices.root.pool }}", size: 6GiB}
+          eth0: {type: nic, name: eth0, network: "{{ run }}-adm", ipv4.address: "{{ adm_net }}.5"}
+        wait_for:
+          - type: ipv4
+
+    - name: Wait for cloud-init in the control machine
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [cloud-init, status, --wait]
+        ok_rc: [0, 2]
+      changed_when: false
+
+    - name: Install the tools and make the user demo
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command:
+          - sh
+          - -ec
+          - |
+            if [ -f /home/demo/.ssh/id_ed25519 ] && command -v ansible-playbook >/dev/null && command -v asciinema >/dev/null; then exit 0; fi
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q >/dev/null
+            apt-get install -y -q ansible-core openssh-client asciinema >/dev/null
+            id demo >/dev/null 2>&1 || useradd -m -s /bin/bash demo
+            su - demo -c "mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -C demo@control -f ~/.ssh/id_ed25519"
+            printf 'Host mc1 mc2 mc3 {{ adm_net }}.*\n  StrictHostKeyChecking accept-new\n  LogLevel ERROR\n' > /home/demo/.ssh/config
+            chown demo:demo /home/demo/.ssh/config
+            for n in 1 2 3; do echo "{{ adm_net }}.1$n mc$n"; done >> /etc/hosts
+            echo installed
+        timeout: 900
+      register: tools
+      changed_when: "'installed' in tools.stdout"
+
+    - name: Read the public key of the user demo
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [cat, /home/demo/.ssh/id_ed25519.pub]
+      register: pubkey
+      changed_when: false
+
+    - name: Keep the public key for demo/vms.yml
+      ansible.builtin.copy:
+        dest: "{{ pubkey_file | default(playbook_dir ~ '/control.pub') }}"
+        content: "{{ pubkey.stdout | trim }}\n"
+        mode: "0644"

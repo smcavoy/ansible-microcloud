@@ -1,0 +1,17 @@
+# inventory.yml: three hosts, layout "one NIC"
+microcloud:
+  hosts:
+    mc1: {ansible_host: 10.253.70.11}
+    mc2: {ansible_host: 10.253.70.12}
+    mc3: {ansible_host: 10.253.70.13}
+  vars:
+    ansible_user: ubuntu
+    # The bridge that the role makes on the NIC of each host.
+    microcloud_uplink_bridge: br0
+    # The gateway of the network, and a range of addresses that no host and no DHCP server uses.
+    microcloud_ovn:
+      ipv4_gateway: 10.253.70.1/24
+      ipv4_range: 10.253.70.200-10.253.70.249
+    # The empty disk of each host for Ceph.
+    microcloud_ceph_disks:
+      - {path: /dev/sdb, wipe: true}
