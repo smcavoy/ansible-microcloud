@@ -1,8 +1,0 @@
----
-minor_changes:
-  - microceph_service - new option ``force``. With ``state=disabled`` it disables a ``mon``, ``mgr`` or ``mds`` without the new
-    check of the module.
-  - microceph_service - with ``state=disabled`` and without ``force``, the module now refuses to disable the last ``mgr``, the last
-    ``mds``, the last ``mon``, and a ``mon`` without which the other mons are not a majority of the mons of Ceph. Such a task
-    was a change before and is a failure now. For a ``mon`` the module reads the quorum with ``microceph.ceph quorum_status``.
-    Tasks on several hosts at the same time can each pass the check, so run them with ``serial`` or ``throttle`` 1.
