@@ -1,0 +1,61 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Record the demo: copy the files to the control machine, run demo/driver.sh there inside
+# "asciinema rec", and bring the recording back as demo/microcloud-demo.cast.
+# Run demo/bed.yml and demo/vms.yml first, on new VMs. Source tests/bed/env.sh first and hold a lease.
+#   ansible-playbook demo/record.yml [-e run=demo]
+---
+- name: Record the demo on the control machine
+  hosts: localhost
+  gather_facts: false
+  vars:
+    run: demo
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    files: [driver.sh, vms.yml, ansible.cfg, inventory.yml, site.yml]
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 1800
+  tasks:
+    - name: Start from a clean home folder on the control machine
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command:
+          - sh
+          - -c
+          - rm -rf /home/demo/.ansible /home/demo/.ssh/known_hosts /home/demo/demo.cast
+      changed_when: false
+
+    - name: Copy the files of the demo
+      smcavoy.lxd.lxd_instance_file:
+        instance: "{{ run }}-ctl"
+        path: /home/demo/{{ item }}
+        src: "{{ playbook_dir }}/{{ item }}"
+        mode: "0644"
+      loop: "{{ files }}"
+
+    - name: Record the demo
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command:
+          - su
+          - "-"
+          - demo
+          - -c
+          - asciinema rec --quiet --overwrite --cols 100 --rows 30 -c 'bash driver.sh' demo.cast
+        timeout: 1800
+
+    - name: Read the recording
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-ctl"
+        command: [cat, /home/demo/demo.cast]
+      register: cast
+      changed_when: false
+
+    - name: Write demo/microcloud-demo.cast
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/microcloud-demo.cast"
+        content: "{{ cast.stdout | trim }}\n"
+        mode: "0644"

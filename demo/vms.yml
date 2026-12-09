@@ -1,0 +1,72 @@
+# Copyright (c) 2026, Sean McAvoy
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The three hosts of the demo: plain LXD VMs from the Canonical image of Ubuntu 26.04.
+# cloud-init gives each VM its host name and one SSH key for the user ubuntu. Nothing else is prepared.
+# Run demo/bed.yml first. Source tests/bed/env.sh first and hold a lease.
+#   ansible-playbook demo/vms.yml [-e run=demo] [-e oct=70]
+---
+- name: Make the three hosts of the demo
+  hosts: localhost
+  gather_facts: false
+  vars:
+    run: demo
+    oct: 70
+    project: "{{ lookup('env', 'LXD_CI_PROJECT') | default('default', true) }}"
+    pubkey_file: "{{ playbook_dir }}/control.pub"
+  module_defaults:
+    group/smcavoy.lxd.lxd:
+      project: "{{ project }}"
+      timeout: 900
+  tasks:
+    - name: Read the pool of the default profile
+      smcavoy.lxd.lxd_profile_info:
+        name: default
+      register: prof
+
+    - name: Make one empty disk for each VM
+      smcavoy.lxd.lxd_storage_volume:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        name: "{{ run }}-{{ item }}-ceph"
+        content_type: block
+        config:
+          size: 8GiB
+      loop: [mc1, mc2, mc3]
+
+    - name: Make the VMs
+      smcavoy.lxd.lxd_instance:
+        name: "{{ run }}-{{ item }}"
+        type: virtual-machine
+        source:
+          image: "26.04"
+          image_registry: ubuntu
+        config:
+          limits.cpu: "2"
+          limits.memory: 6GiB
+          cloud-init.user-data: |
+            #cloud-config
+            hostname: {{ item }}
+            ssh_authorized_keys:
+              - {{ lookup('ansible.builtin.file', pubkey_file) }}
+        devices:
+          root: {type: disk, path: /, pool: "{{ pool }}", size: 12GiB}
+          eth0: {type: nic, network: "{{ run }}-adm", ipv4.address: "{{ address }}"}
+          disk1: {type: disk, pool: "{{ pool }}", source: "{{ run }}-{{ item }}-ceph"}
+        wait_for:
+          - type: agent
+        wait_timeout: 600
+      vars:
+        pool: "{{ prof.profiles[0].devices.root.pool }}"
+        address: "10.253.{{ oct }}.1{{ ansible_loop.index }}"
+      loop: [mc1, mc2, mc3]
+      loop_control:
+        extended: true
+
+    - name: Wait for cloud-init in the VMs
+      smcavoy.lxd.lxd_instance_exec:
+        instance: "{{ run }}-{{ item }}"
+        command: [cloud-init, status, --wait]
+        ok_rc: [0, 2]
+      changed_when: false
+      loop: [mc1, mc2, mc3]
